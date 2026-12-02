@@ -1,0 +1,95 @@
+name: Update ECA
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-eca
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Check latest stable release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh api repos/editor-code-assistant/eca/releases/latest)
+          latest=$(jq -er '.tag_name' <<< "$release")
+          current=$(sed -n 's/^[[:space:]]*version = "\([^"]*\)";/\1/p' flake.nix)
+          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+          if [[ $(printf '%s\n' "$current" "$latest" | sort -V | tail -n 1) == "$current" ]]; then
+            echo 'No newer ECA release available.'
+            exit 0
+          fi
+
+          url=$(jq -er --arg name 'eca-native-static-linux-amd64.zip' \
+            '.assets[] | select(.name == $name) | .browser_download_url' <<< "$release")
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo 'update=true' >> "$GITHUB_OUTPUT"
+
+      - name: Download and update flake
+        if: steps.release.outputs.update == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          URL: ${{ steps.release.outputs.url }}
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/eca.zip" "$URL"
+          unzip -t "$RUNNER_TEMP/eca.zip"
+          unzip -Z -1 "$RUNNER_TEMP/eca.zip" | grep -Fx 'eca'
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+
+          path = Path('flake.nix')
+          contents = path.read_text()
+          version = os.environ['VERSION']
+          archive = Path(os.environ['RUNNER_TEMP']) / 'eca.zip'
+          hash_value = 'sha256-' + base64.b64encode(hashlib.sha256(archive.read_bytes()).digest()).decode()
+
+          version_match = re.search(r'(?m)^\s*version = "([^"]+)";', contents)
+          if not version_match:
+              raise ValueError('Could not find the current ECA version')
+          old_version = version_match.group(1)
+          old_url = f'https://github.com/editor-code-assistant/eca/releases/download/{old_version}/eca-native-static-linux-amd64.zip'
+          if contents.count(old_url) != 1:
+              raise ValueError('Expected exactly one ECA release URL matching the pinned version')
+
+          contents = contents[:version_match.start(1)] + version + contents[version_match.end(1):]
+          contents = contents.replace(old_url, f'https://github.com/editor-code-assistant/eca/releases/download/{version}/eca-native-static-linux-amd64.zip')
+          contents, count = re.subn(r'(?m)^(\s*hash = ")sha256-[^\"]+(";)$',
+                                    lambda match: match.group(1) + hash_value + match.group(2),
+                                    contents)
+          if count != 1:
+              raise ValueError('Expected exactly one source hash in flake.nix')
+          path.write_text(contents)
+          PY
+
+      - name: Commit and push update
+        if: steps.release.outputs.update == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          git add flake.nix
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update ECA to $VERSION"
+          git push
