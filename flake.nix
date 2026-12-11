@@ -11,11 +11,11 @@
     {
       packages.${system}.default = pkgs.stdenvNoCC.mkDerivation {
         pname = "eca";
-        version = "0.178.0";
+        version = "0.179.0";
 
         src = pkgs.fetchurl {
-          url = "https://github.com/editor-code-assistant/eca/releases/download/0.178.0/eca-native-static-linux-amd64.zip";
-          hash = "sha256-cQH3JM76wVyHZRuIo40k/vsQ3ou9P80woN/rt/VB7M4=";
+          url = "https://github.com/editor-code-assistant/eca/releases/download/0.179.0/eca-native-static-linux-amd64.zip";
+          hash = "sha256-kjzZfj3pS30UOtQgAVMU7V+9/5RSLh7riTNuJVL/ldA=";
         };
 
         nativeBuildInputs = [ pkgs.unzip ];
